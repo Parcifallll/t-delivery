@@ -1,0 +1,233 @@
+workspace "T-Delivery" "Контекст и архитектура платформы доставки" {
+    !impliedRelationships false
+
+    model {
+        customer = person "Клиент" "Выбирает блюда, оплачивает заказ и следит за доставкой."
+        restaurant = person "Сотрудник ресторана" "Обновляет меню, подтверждает заказы и время готовности."
+        courier = person "Курьер" "Забирает заказ и вручает его клиенту."
+        ops = person "Operations Manager" "Контролирует операционную деятельность доставки в своём городе"
+        analyst = person "Fraud Analyst" "Разбирает спорные отказы, подтверждает или снимает блокировку и фиксирует причину."
+
+        banks = softwareSystem "Платежные провайдеры" "Проводят платежи, возвраты и выплаты партнёрам." "External"
+        maps = softwareSystem "Сервис карт" "Строит маршруты и оценивает время в пути." "External"
+        alerts = softwareSystem "Сервисы SMS и push" "Доставляют уведомления и коды подтверждения." "External"
+        identity = softwareSystem "Сервис внешней авторизации" "Позволяет войти через стороннюю учётную запись." "External"
+
+        td = softwareSystem "T-Delivery" "Принимает заказы, организует оплату, назначает курьера и отслеживает доставку." "Platform" {
+
+            // Клиенты
+            customerApp = container "Customer App" "Каталог, заказ, оплата, трекинг, отзывы" "Mobile" "Client"
+            restaurantApp = container "Restaurant App" "Заказы, меню, стоп-лист, статистика" "Mobile / Tablet" "Client"
+            courierApp = container "Courier App" "Заказы, навигация, подтверждения, заработок" "Mobile" "Client"
+            opsDash = container "City Dashboards" "Метрики и алерты по городам" "Grafana" "Client"
+
+            // Вход
+            cdn = container "CDN" "Статика и фото меню" "CDN" "Edge"
+            apiGw = container "API Gateway" "Авторизация, лимиты, маршрутизация" "Envoy / Kong" "Edge"
+
+            // Сервисы
+            catalog = container "Catalog & Search" "Меню, стоп-лист, поиск, рекомендации" "Python/Django, сервис" "Service"
+            order = container "Order Service" "Жизненный цикл заказа, отмена, идемпотентность, расчёт цены и наценки, промокоды, рефералы, кэшбек" "Python/Django, сервис" "Service" {
+                orderApi = component "Order API" "Команды и запросы заказа: создать, получить, отменить, подтвердить забор и вручение. Слой идемпотентности" "gRPC / REST" "Component"
+                checkout = component "Checkout Orchestrator" "Сценарий оформления: проверки, расчёт, резерв оплаты, сохранение заказа" "Python/Django" "Component"
+                pricing = component "Pricing Calculator" "Корзина, доставка, динамическая наценка, чаевые, валюта, срок действия расчёта" "Python/Django" "Component"
+                promo = component "Promo & Loyalty Engine" "Промокоды, рефералы, кэшбек-баллы, совместимость и лимиты" "Python/Django" "Component"
+                stateMachine = component "Order State Machine" "Этапы заказа, правила переходов с версией, отмена, частичное выполнение и замена" "Python/Django" "Component"
+                scheduler = component "Deadline Scheduler" "Таймеры: ответ ресторана, согласие на замену, срок резерва. Воркер опрашивает таблицу дедлайнов" "Python/Django" "Component"
+                consumers = component "Event Consumers" "Читают события оплат, назначений, позиции и ETA, стоп-листа" "Kafka consumer" "Component"
+                outbox = component "Outbox Publisher" "Публикует события заказа из таблицы исходящих событий" "Python/Django" "Component"
+                repo = component "Order Repository" "Доступ к схемам orders и core: заказы, дедлайны, outbox, промо и баллы" "Django ORM" "Component"
+                clients = component "Dependency Clients" "Клиенты Catalog, Antifraud, Payments с таймаутами и обработкой ошибок" "gRPC" "Component"
+            }
+            payments = container "Payments Service" "Резерв, списание, M-Pesa, наличные, возвраты, выплаты, леджер" "Python/Django, сервис" "Service"
+            matching = container "Matching & Tracking" "Подбор курьера, batch 2-3 заказа, переназначение, приём GPS, ETA. Включает модуль WebSocket Gateway: GPS курьеров и позиция курьера клиенту" "Go, сервис" "Service"
+            notifications = container "Notifications Service" "Push, SMS, чат" "Python/Django, сервис" "Service"
+            auth = container "Auth & Profiles" "SMS OTP, OAuth, профили, отзывы, история" "Python/Django, модуль" "Module"
+            antifraud = container "Antifraud" "Проверка заказов, промокодов, отзывов" "Python/Django, модуль" "Module"
+            analytics = container "Analytics & Reporting" "Статистика ресторана, заработок курьера, метрики городов" "Python/Django, модуль" "Module"
+
+            // Шина
+            kafka = container "Event Bus" "События заказа, оплат, назначений, GPS" "Kafka" "Bus"
+
+            // Хранилища
+            ordersDb = container "Orders DB" "Заказы, статусы, назначения. Шарды по региону" "PostgreSQL" "Database"
+            paymentsDb = container "Payments DB" "Операции, возвраты, выплаты, леджер. PCI-контур" "PostgreSQL" "Database"
+            coreDb = container "Core DB" "Пользователи, меню, промо, баллы" "PostgreSQL" "Database"
+            redis = container "Cache & Realtime Store" "Позиции курьеров, кэш, ключи идемпотентности, лимиты" "Redis" "Database"
+            searchIdx = container "Search Index" "Индекс ресторанов и блюд" "OpenSearch" "Database"
+            objectStore = container "Object Storage" "Фото меню, холодные GPS-треки, архив" "S3-совместимое" "Database"
+            olap = container "Analytics Store" "Метрики, отчёты, история событий" "ClickHouse" "Database"
+        }
+
+        // C1
+        customer -> td "Оформляет и отслеживает заказ"
+        restaurant -> td "Подтверждает заказ и обновляет меню"
+        courier -> td "Принимает доставку, передаёт координаты и статус"
+        ops -> td "Контролирует операционную деятельность доставки"
+        analyst -> td "Проверяет спорные отказы и фиксирует решения"
+        td -> banks "Запрашивает оплату или возврат"
+        td -> maps "Запрашивает маршруты и время в пути"
+        td -> alerts "Передаёт сообщения для доставки"
+        td -> identity "Запрашивает подтверждение входа"
+
+        // ---------- C2: люди -> клиенты ----------
+        customer -> customerApp "Использует"
+        restaurant -> restaurantApp "Использует"
+        courier -> courierApp "Использует"
+        ops -> opsDash "Смотрит"
+
+        // ---------- C2: клиенты -> вход ----------
+        customerApp -> cdn "Фото меню" "HTTPS"
+        customerApp -> apiGw "Каталог, заказ, оплата" "HTTPS"
+        restaurantApp -> apiGw "Заказы, меню, стоп-лист" "HTTPS"
+        courierApp -> apiGw "Заказы, подтверждения" "HTTPS"
+        customerApp -> matching "Позиция курьера на карте" "WSS"
+        courierApp -> matching "GPS каждые 3-5 с, предложения" "WSS"
+        opsDash -> olap "Запросы метрик" "SQL"
+        cdn -> objectStore "Читает фото" "S3 API"
+
+        // ---------- C2: вход -> сервисы ----------
+        apiGw -> auth "Проверка токена" "gRPC"
+        apiGw -> catalog "Поиск, меню" "gRPC / REST"
+        apiGw -> order "Заказы" "gRPC / REST"
+        apiGw -> payments "Оплата" "gRPC / REST"
+        apiGw -> analytics "Отчёты" "gRPC / REST"
+
+        // ---------- C2: связи сервисов между собой ----------
+        order -> antifraud "Проверка до оплаты и права на скидку" "gRPC"
+        order -> payments "Резерв оплаты" "gRPC"
+        order -> catalog "Проверка наличия и цены" "gRPC"
+        order -> matching "Запрос подбора курьера" "event"
+        matching -> order "Назначение, позиция и ETA для статуса" "event"
+        matching -> maps "Маршруты, ETA" "HTTPS"
+        catalog -> order "Стоп-лист, снимок меню" "event"
+        auth -> identity "OAuth" "OAuth 2.0"
+        auth -> notifications "Отправка OTP" "gRPC"
+        payments -> banks "Платежи, возвраты, выплаты" "HTTPS"
+        banks -> payments "Webhooks результата" "HTTPS"
+        notifications -> alerts "Push, SMS" "HTTPS"
+        antifraud -> auth "Данные профиля" "gRPC"
+
+        // ---------- C2: сервисы -> Kafka ----------
+        order -> kafka "Публикует и читает события заказа" "Kafka"
+        payments -> kafka "События оплат и возвратов" "Kafka"
+        matching -> kafka "События назначений, поток GPS и ETA" "Kafka"
+        catalog -> kafka "Изменения меню и стоп-листа" "Kafka"
+        notifications -> kafka "Читает события для уведомлений" "Kafka"
+        analytics -> kafka "Читает все события" "Kafka"
+        antifraud -> kafka "Читает события, публикует решения" "Kafka"
+
+        // ---------- C2: сервисы -> хранилища ----------
+        order -> ordersDb "Читает и пишет" "SQL"
+        order -> coreDb "Промо, баллы, рефералы" "SQL"
+        order -> redis "Ключи идемпотентности" "Redis"
+        payments -> paymentsDb "Читает и пишет" "SQL"
+        payments -> redis "Дедупликация вебхуков" "Redis"
+        auth -> coreDb "Профили, отзывы" "SQL"
+        catalog -> coreDb "Меню, цены, стоп-лист" "SQL"
+        catalog -> searchIdx "Индексирует и ищет" "HTTPS"
+        catalog -> redis "Кэш меню" "Redis"
+        catalog -> objectStore "Фото меню" "S3 API"
+        matching -> redis "Текущие позиции и загрузка курьеров" "Redis"
+        matching -> objectStore "Архив треков" "S3 API"
+        antifraud -> redis "Счётчики и лимиты" "Redis"
+        apiGw -> redis "Лимиты запросов" "Redis"
+        analytics -> olap "Агрегаты и отчёты" "SQL"
+
+        // ---------- C3: Order Service ----------
+        apiGw -> orderApi "Команды и запросы заказа" "gRPC / REST"
+        orderApi -> redis "Ключи идемпотентности" "Redis"
+        orderApi -> checkout "Оформление заказа"
+        orderApi -> stateMachine "Отмена, забор, вручение"
+        orderApi -> repo "Чтение заказа и истории"
+        checkout -> pricing "Расчёт итога"
+        checkout -> promo "Резерв промо и баллов"
+        checkout -> clients "Проверки и резерв оплаты"
+        checkout -> stateMachine "Создание заказа"
+        checkout -> repo "Сохранение заказа"
+        pricing -> promo "Расчёт скидки"
+        promo -> repo "Промо, баллы, рефералы"
+        clients -> catalog "Наличие и цена" "gRPC"
+        clients -> antifraud "Риск до оплаты и право на скидку" "gRPC"
+        clients -> payments "Резерв оплаты" "gRPC"
+        stateMachine -> repo "Сохранение этапа с версией"
+        stateMachine -> outbox "Событие о переходе"
+        stateMachine -> promo "Возврат промо и баллов при отмене"
+        stateMachine -> scheduler "Постановка дедлайна"
+        scheduler -> stateMachine "Истечение срока"
+        scheduler -> repo "Таблица дедлайнов"
+        kafka -> consumers "События оплат, назначений, позиции и ETA, стоп-листа" "Kafka"
+        consumers -> stateMachine "Применение события"
+        outbox -> repo "Чтение исходящих событий"
+        outbox -> kafka "События заказа" "Kafka"
+        repo -> ordersDb "Заказы, статусы, дедлайны, outbox" "SQL"
+        repo -> coreDb "Промо и баллы" "SQL"
+    }
+
+    views {
+        systemContext td "C1" {
+            title "C1 | Контекст T-Delivery"
+            include *
+            autoLayout tb 380 160
+        }
+
+        container td "C2" "C2: контейнеры T-Delivery. Сверху клиенты, снизу хранилища" {
+            include *
+            exclude banks maps alerts identity customer restaurant courier ops analyst
+            autoLayout tb 200 120
+        }
+
+        component order "C3" "C3: компоненты Order Service" {
+            include *
+            autoLayout tb 200 120
+        }
+
+        styles {
+            element "Person" {
+                shape Person
+                background #08427b
+                color #ffffff
+            }
+            element "External" {
+                shape RoundedBox
+                background #8a8a8a
+                color #ffffff
+            }
+            element "Platform" {
+                background #1168bd
+                color #ffffff
+            }
+            element "Client" {
+                shape RoundedBox
+                background #2e7d32
+                color #ffffff
+            }
+            element "Edge" {
+                background #00838f
+                color #ffffff
+            }
+            element "Service" {
+                background #1168bd
+                color #ffffff
+            }
+            element "Module" {
+                background #5c8dd6
+                color #ffffff
+            }
+            element "Component" {
+                background #4a86d8
+                color #ffffff
+            }
+            element "Bus" {
+                shape Pipe
+                background #ef6c00
+                color #ffffff
+            }
+            element "Database" {
+                shape Cylinder
+                background #6a1b9a
+                color #ffffff
+            }
+        }
+    }
+}
