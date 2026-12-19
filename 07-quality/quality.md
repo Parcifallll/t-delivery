@@ -1,0 +1,5 @@
+obesrvability
+perfomance
+scalability
+availibility
+reliability
